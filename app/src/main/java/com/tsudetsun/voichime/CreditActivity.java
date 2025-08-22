@@ -19,7 +19,8 @@ public class CreditActivity extends AppCompatActivity {
                 "【使用音声】<br>" +
                         "・つくよみちゃん(COEIROINK) <a href='https://tyc.rei-yumesaki.net/'>つくよみちゃん公式サイト</a><br>" +
                         "・ずんだもん(VOICEVOX) <a href='https://zunko.jp/'>ずんずんPJ公式サイト</a><br>" +
-                        "・四国めたん(VOICEVOX) <a href='https://zunko.jp/'>ずんずんPJ公式サイト</a><br><br>" +
+                        "・四国めたん(VOICEVOX) <a href='https://zunko.jp/'>ずんずんPJ公式サイト</a><br>" +
+                        "・時報　ビープ01(OtoLogic) <a href='https://otologic.jp/'>OtoLogic公式サイト</a><br><br>" +
                         "【使用ソフト】<br>" +
                         "・COEIROINK <a href='https://coeiroink.com/'>COEIROINK公式サイト</a><br>" +
                         "・VOICEVOX <a href='https://voicevox.hiroshiba.jp/'>VOICEVOX公式サイト</a><br><br>" +
