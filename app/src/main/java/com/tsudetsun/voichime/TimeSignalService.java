@@ -271,23 +271,23 @@ public class TimeSignalService extends Service {
         introPlayer.setOnCompletionListener(mp -> {
             Log.d(TAG, "introPlayer 完了 → hourPlayer 再生");
             hourPlayer.start();
-            introPlayer.release();
         });
 
         hourPlayer.setOnCompletionListener(mp -> {
             Log.d(TAG, "hourPlayer 完了 → minutePlayer 再生");
             minutePlayer.start();
-            hourPlayer.release();
         });
 
         minutePlayer.setOnCompletionListener(mp -> {
             Log.d(TAG, "minutePlayer 完了 → outroPlayer 再生");
             outroPlayer.start();
-            minutePlayer.release();
         });
 
         outroPlayer.setOnCompletionListener(mp -> {
             Log.d(TAG, "outroPlayer 完了 → AudioFocus 解放");
+            introPlayer.release();
+            hourPlayer.release();
+            minutePlayer.release();
             outroPlayer.release();
             audioManager.abandonAudioFocus(focusChangeListener);
         });
