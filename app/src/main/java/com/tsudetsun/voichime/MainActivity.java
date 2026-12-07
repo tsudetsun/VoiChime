@@ -58,6 +58,7 @@ public class MainActivity extends AppCompatActivity {
     private int originalTextColor;
     private Runnable updateTime;
     private long lastFlashTime = 0;
+    private final Map<String, String> voiceMap = new HashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -116,62 +117,9 @@ public class MainActivity extends AppCompatActivity {
             presetRoot.mkdirs(); // 初回起動時にフォルダ作成
         }
 
-        ArrayList<String> presetNames = new ArrayList<>();
-        Map<String, String> voiceMap = new HashMap<>();
-
-        File presetJson = new File(getExternalFilesDir(null), "voice_presets/presets.json");
-        if (presetJson.exists()) {
-            try {
-                BufferedReader reader = new BufferedReader(new FileReader(presetJson));
-                StringBuilder builder = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    builder.append(line);
-                }
-                reader.close();
-
-                JSONArray array = new JSONArray(builder.toString());
-                for (int i = 0; i < array.length(); i++) {
-                    JSONObject obj = array.getJSONObject(i);
-                    String displayName = obj.getString("displayName");
-                    String voiceId = obj.getString("voiceId");
-
-                    presetNames.add(displayName);
-                    voiceMap.put(displayName, voiceId);
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
-
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item, presetNames);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        voiceSelector.setAdapter(adapter);
-
-
-        // SharedPreferencesの準備
         SharedPreferences prefs = getSharedPreferences("settings", MODE_PRIVATE);
-        String currentVoiceId = prefs.getString("voiceType", "tsukuyomichan");
 
-        // 識別子から表示名を逆引き
-        String currentDisplayName = "COEIROINK: つくよみちゃん";
-        for (Map.Entry<String, String> entry : voiceMap.entrySet()) {
-            if (entry.getValue().equals(currentVoiceId)) {
-                currentDisplayName = entry.getKey();
-                break;
-            }
-        }
-
-        // Spinnerに表示名を設定
-        ArrayAdapter<String> voiceAdapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item, presetNames);
-        voiceAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        voiceSelector.setAdapter(voiceAdapter);
-
-        // 現在の選択を反映
-        int spinnerPosition = adapter.getPosition(currentDisplayName);
-        voiceSelector.setSelection(spinnerPosition);
+        loadPresetsIntoSpinner();
 
         // 選択されたら識別子を保存
         voiceSelector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -179,20 +127,16 @@ public class MainActivity extends AppCompatActivity {
             public void onItemSelected(AdapterView<?> parent, android.view.View view, int position, long id) {
                 String displayName = parent.getItemAtPosition(position).toString();
                 String voiceId = voiceMap.get(displayName);
-                prefs.edit().putString("voiceType", voiceId).apply();
+                if (voiceId != null) {
+                    prefs.edit().putString("voiceType", voiceId).apply();
+                }
             }
 
             @Override
             public void onNothingSelected(AdapterView<?> parent) {}
         });
 
-        // Foreground Serviceの起動
         Intent serviceIntent = new Intent(this, TimeSignalService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent);
-        } else {
-            startService(serviceIntent);
-        }
 
         TextView timeText = findViewById(R.id.timeText);
         timeHandler = new Handler();
@@ -349,34 +293,60 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void reloadPresets() {
-        try {
-            File presetJson = new File(getExternalFilesDir(null), "voice_presets/presets.json");
-            if (!presetJson.exists()) return;
+        loadPresetsIntoSpinner();
+    }
 
-            BufferedReader reader = new BufferedReader(new FileReader(presetJson));
-            StringBuilder builder = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                builder.append(line);
+    /**
+     * presets.json を読み込み、スピナーと voiceMap を作り直して現在の選択を復元する。
+     * 選択中の音声が存在しない（削除された）場合は先頭のプリセットに戻して保存する。
+     */
+    private void loadPresetsIntoSpinner() {
+        List<String> presetNames = new ArrayList<>();
+        voiceMap.clear();
+
+        File presetJson = new File(getExternalFilesDir(null), "voice_presets/presets.json");
+        if (presetJson.exists()) {
+            try (BufferedReader reader = new BufferedReader(new FileReader(presetJson))) {
+                StringBuilder builder = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    builder.append(line);
+                }
+
+                JSONArray array = new JSONArray(builder.toString());
+                for (int i = 0; i < array.length(); i++) {
+                    JSONObject obj = array.getJSONObject(i);
+                    String displayName = obj.getString("displayName");
+                    presetNames.add(displayName);
+                    voiceMap.put(displayName, obj.getString("voiceId"));
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
             }
-            reader.close();
-
-            JSONArray array = new JSONArray(builder.toString());
-            List<String> presetNames = new ArrayList<>();
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject obj = array.getJSONObject(i);
-                presetNames.add(obj.getString("displayName"));
-            }
-
-            // 例：Spinner に反映する場合
-            Spinner spinner = findViewById(R.id.voiceSelector);
-            ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, presetNames);
-            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-            spinner.setAdapter(adapter);
-
-        } catch (Exception e) {
-            e.printStackTrace();
         }
+
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, presetNames);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        voiceSelector.setAdapter(adapter);
+
+        if (presetNames.isEmpty()) return;
+
+        SharedPreferences prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        String currentVoiceId = prefs.getString("voiceType", "tsukuyomichan");
+
+        int position = -1;
+        for (int i = 0; i < presetNames.size(); i++) {
+            if (currentVoiceId.equals(voiceMap.get(presetNames.get(i)))) {
+                position = i;
+                break;
+            }
+        }
+        if (position < 0) {
+            position = 0;
+            prefs.edit().putString("voiceType", voiceMap.get(presetNames.get(0))).apply();
+        }
+        voiceSelector.setSelection(position);
     }
 
     // 色を変更するメソッド

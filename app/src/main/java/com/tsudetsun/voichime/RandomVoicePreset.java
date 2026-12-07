@@ -53,13 +53,13 @@ public class RandomVoicePreset {
                 // エラー時のフォールバック
                 availableVoiceIds.add("tsukuyomichan");
                 availableVoiceIds.add("zundamon");
-                availableVoiceIds.add("metan");
+                availableVoiceIds.add("shikokumetan");
             }
         } else {
             // ファイルが存在しない場合のフォールバック
             availableVoiceIds.add("tsukuyomichan");
             availableVoiceIds.add("zundamon");
-            availableVoiceIds.add("metan");
+            availableVoiceIds.add("shikokumetan");
         }
     }
 
