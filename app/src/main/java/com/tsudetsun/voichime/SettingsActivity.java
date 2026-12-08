@@ -56,6 +56,7 @@ public class SettingsActivity extends AppCompatActivity {
         beepCheckbox.setChecked(prefs.getBoolean("beepEnabled", true));
         beepCheckbox.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs.edit().putBoolean("beepEnabled", isChecked).apply();
+            ChimeScheduler.refresh(this);
         });
 
         Button btnAddPreset = findViewById(R.id.btnAddPreset);

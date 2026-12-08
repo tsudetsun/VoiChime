@@ -17,7 +17,10 @@ public class StopServiceReceiver extends BroadcastReceiver {
         editor.putBoolean("signalEnabled", false);
         editor.apply();
 
-        // サービスを停止
+        // アラームと通知を解除
+        ChimeScheduler.refresh(context);
+
+        // 再生中の時報を停止
         context.stopService(new Intent(context, TimeSignalService.class));
     }
 }

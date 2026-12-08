@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.util.Log;
 
 import androidx.core.content.ContextCompat;
 
@@ -19,6 +20,13 @@ public class ChimeAlarmReceiver extends BroadcastReceiver {
         serviceIntent.setAction(TimeSignalService.ACTION_CHIME);
         serviceIntent.putExtra(TimeSignalService.EXTRA_TARGET_TIME,
                 intent.getLongExtra(TimeSignalService.EXTRA_TARGET_TIME, 0L));
-        ContextCompat.startForegroundService(context, serviceIntent);
+        try {
+            ContextCompat.startForegroundService(context, serviceIntent);
+        } catch (IllegalStateException e) {
+            // 正確なアラームの権限が無い等でバックグラウンドからの FGS 起動が拒否された場合
+            Log.e("ChimeAlarmReceiver", "時報サービスを起動できませんでした", e);
+            ChimeScheduler.scheduleNext(context,
+                    intent.getLongExtra(TimeSignalService.EXTRA_TARGET_TIME, 0L));
+        }
     }
 }

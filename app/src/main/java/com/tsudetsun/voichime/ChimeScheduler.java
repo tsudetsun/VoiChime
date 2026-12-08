@@ -25,6 +25,21 @@ public final class ChimeScheduler {
 
     private ChimeScheduler() {}
 
+    /**
+     * 現在の設定に合わせてアラームと「時報作動中」通知を更新する。
+     * 設定変更時・起動時・再起動時に呼ぶ。
+     */
+    public static void refresh(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        if (prefs.getBoolean("signalEnabled", true)) {
+            scheduleNext(context, 0L);
+            ChimeNotifications.show(context);
+        } else {
+            cancel(context);
+            ChimeNotifications.cancel(context);
+        }
+    }
+
     public static void scheduleNext(Context context) {
         scheduleNext(context, 0L);
     }

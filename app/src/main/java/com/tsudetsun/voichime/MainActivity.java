@@ -53,7 +53,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQUEST_CODE_SETTINGS = 1001;
     private Spinner voiceSelector;
     private Switch signalSwitch;
-    private static final int REQUEST_NOTIFICATION_PERMISSION = 1001;
+    private static final int REQUEST_NOTIFICATION_PERMISSION = 1002;
     private Handler timeHandler;
     private int originalTextColor;
     private Runnable updateTime;
@@ -136,7 +136,6 @@ public class MainActivity extends AppCompatActivity {
             public void onNothingSelected(AdapterView<?> parent) {}
         });
 
-        Intent serviceIntent = new Intent(this, TimeSignalService.class);
 
         TextView timeText = findViewById(R.id.timeText);
         timeHandler = new Handler();
@@ -182,33 +181,21 @@ public class MainActivity extends AppCompatActivity {
             }
         };
 
-        timeHandler.post(updateTime);
         signalSwitch = findViewById(R.id.signalSwitch);
         boolean isSignalEnabled = prefs.getBoolean("signalEnabled", true);
         signalSwitch.setChecked(isSignalEnabled);
 
         signalSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs.edit().putBoolean("signalEnabled", isChecked).apply();
-
-            if (isChecked) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(serviceIntent);
-                } else {
-                    startService(serviceIntent);
-                }
-            } else {
-                stopService(serviceIntent);
+            ChimeScheduler.refresh(this);
+            if (!isChecked) {
+                // 再生中の時報があれば止める
+                stopService(new Intent(this, TimeSignalService.class));
             }
         });
 
-        // 起動時にサービスを開始するかどうか
-        if (isSignalEnabled) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent);
-            } else {
-                startService(serviceIntent);
-            }
-        }
+        // 起動時にアラームと通知を現在の設定に合わせる
+        ChimeScheduler.refresh(this);
 
         Spinner intervalSelector = findViewById(R.id.intervalSelector);
         int currentInterval = prefs.getInt("intervalMinutes", 30); // デフォルト30分
@@ -237,8 +224,10 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 String label = parent.getItemAtPosition(position).toString();
-                int interval = intervalMap.get(label);
+                Integer interval = intervalMap.get(label);
+                if (interval == null || interval == prefs.getInt("intervalMinutes", 30)) return;
                 prefs.edit().putInt("intervalMinutes", interval).apply();
+                ChimeScheduler.refresh(MainActivity.this);
             }
 
             @Override
@@ -250,13 +239,14 @@ public class MainActivity extends AppCompatActivity {
             Intent intent = new Intent(MainActivity.this, SettingsActivity.class);
             startActivityForResult(intent, REQUEST_CODE_SETTINGS);
         });
-
-        timeHandler.post(updateTime);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        // 時計の更新は画面表示中のみ
+        timeHandler.removeCallbacks(updateTime);
+        timeHandler.post(updateTime);
 
         SharedPreferences prefs = getSharedPreferences("settings", MODE_PRIVATE);
         boolean isSignalEnabled = prefs.getBoolean("signalEnabled", true);
@@ -280,6 +270,10 @@ public class MainActivity extends AppCompatActivity {
                                            String[] permissions,
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_NOTIFICATION_PERMISSION) {
+            // 許可された場合は「時報作動中」通知を表示する
+            ChimeScheduler.refresh(this);
+        }
     }
 
     @Override
@@ -367,6 +361,12 @@ public class MainActivity extends AppCompatActivity {
         timeHandler.postDelayed(() -> {
             timeText.setTextColor(originalTextColor);
         }, duration);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        timeHandler.removeCallbacks(updateTime);
     }
 
     @Override

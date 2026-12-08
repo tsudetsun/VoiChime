@@ -1,13 +1,12 @@
 package com.tsudetsun.voichime;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Build;
@@ -16,93 +15,98 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import androidx.core.app.NotificationCompat;
-
-import java.io.File;
-import java.util.Calendar;
-import java.util.HashSet;
-import java.util.Set;
 import android.util.Log;
 
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 時報・試聴の再生を行うサービス。
+ * 常駐はせず、ChimeAlarmReceiver からの時報要求（フォアグラウンド）または
+ * 設定画面からの試聴要求で起動し、再生が終わると自分で停止する。
+ */
 public class TimeSignalService extends Service {
     public static final String ACTION_CHIME = "com.tsudetsun.voichime.ACTION_CHIME";
     public static final String EXTRA_TARGET_TIME = "targetTime";
 
+    private static final String TAG = "ChimeService";
     /** アラームが大きく遅延した場合は鳴らさない（ms） */
     private static final long MAX_LATENESS_MS = 30_000L;
     private static final long WAKE_LOCK_TIMEOUT_MS = 60_000L;
 
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private static final String TAG = "ChimeService";
-    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {};
-    private RandomVoicePreset randomVoicePreset;
-    private static final String CHANNEL_ID = "timesignal_channel";
-    private static final int NOTIFICATION_ID = 1;
+    private static final AudioAttributes AUDIO_ATTRIBUTES = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build();
 
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService prepareExecutor = Executors.newSingleThreadExecutor();
+    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {};
+    private AudioFocusRequest focusRequest;
+    private boolean hasAudioFocus = false;
+
+    private RandomVoicePreset randomVoicePreset;
     private PowerManager.WakeLock wakeLock;
     private SharedPreferences prefs;
-    private Runnable pendingVoice;
-    /** 再生中の MediaPlayer を強参照で保持する（GC で回収されて再生が途中で止まるのを防ぐ） */
-    private final Set<MediaPlayer> activePlayers = new HashSet<>();
+    private boolean isForeground = false;
 
-    // 設定変更（間隔・ビープ・ON/OFF）時にアラームを組み直す
-    private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (p, key) -> {
-        if ("intervalMinutes".equals(key) || "beepEnabled".equals(key) || "signalEnabled".equals(key)) {
-            if (p.getBoolean("signalEnabled", true)) {
-                ChimeScheduler.scheduleNext(this);
-            } else {
-                ChimeScheduler.cancel(this);
-            }
-        }
-    };
+    /** 正時に鳴らす音声の待機タスク */
+    private Runnable pendingVoice;
+    /** 準備中・再生中のチェーン（強参照で保持し、GC による再生中断を防ぐ） */
+    private final Set<Chain> activeChains = new HashSet<>();
+    /** 再生中のビープ音 */
+    private final Set<MediaPlayer> beepPlayers = new HashSet<>();
+    /** 現在の試聴（連打時は前の試聴を止める） */
+    private Chain currentPreview;
 
     @Override
     public void onCreate() {
         super.onCreate();
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
-        prefs.registerOnSharedPreferenceChangeListener(prefListener);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && intent.getBooleanExtra("isPreview", false)) {
-            // 試聴はフォアグラウンド化しない（常駐通知を残さない）
-            startAudioFocus();
+        if (intent != null && ACTION_CHIME.equals(intent.getAction())) {
+            // startForegroundService で起動されているので必ずフォアグラウンド化する
+            startForegroundCompat();
 
+            if (!prefs.getBoolean("signalEnabled", true)) {
+                stopIfIdle();
+                return START_NOT_STICKY;
+            }
+
+            long targetTime = intent.getLongExtra(EXTRA_TARGET_TIME, 0L);
+            ChimeScheduler.scheduleNext(this, targetTime);
+            handleChime(targetTime);
+            stopIfIdle();
+            return START_NOT_STICKY;
+        }
+
+        if (intent != null && intent.getBooleanExtra("isPreview", false)) {
             String voiceId = intent.getStringExtra("selectedVoice");
             if ("random".equals(voiceId)) {
                 voiceId = getRandomVoicePreset().getRandomVoiceId();
             }
-
             float volume = intent.getFloatExtra("volume", 1.0f);
-            playChime(voiceId, 0, 0, volume, () -> {
-                // 時報がOFFなら試聴後にサービスを終了する
-                if (!prefs.getBoolean("signalEnabled", true) && activePlayers.isEmpty()) {
-                    stopSelf();
-                }
-            });
+
+            if (currentPreview != null) {
+                // onFinished（stopIfIdle）を呼ぶと新しい試聴の前にサービスが止まるので黙って止める
+                currentPreview.cancelSilently();
+            }
+            requestAudioFocus();
+            currentPreview = playChime(voiceId, 0, 0, volume, this::stopIfIdle);
             return START_NOT_STICKY;
         }
 
-        showForegroundNotification();
-
-        boolean isSignalEnabled = prefs.getBoolean("signalEnabled", true);
-        if (!isSignalEnabled) {
-            ChimeScheduler.cancel(this);
-            abandonAudioFocus();
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
-        long handledTarget = 0L;
-        if (intent != null && ACTION_CHIME.equals(intent.getAction())) {
-            handledTarget = intent.getLongExtra(EXTRA_TARGET_TIME, 0L);
-            handleChime(handledTarget);
-        }
-
-        // 次回の時報を予約
-        ChimeScheduler.scheduleNext(this, handledTarget);
-        return START_STICKY;
+        stopIfIdle();
+        return START_NOT_STICKY;
     }
 
     /**
@@ -121,8 +125,13 @@ public class TimeSignalService extends Service {
             return;
         }
 
+        if (!requestAudioFocus()) {
+            // 通話中などでフォーカスが取れない場合は鳴らさない
+            Log.w(TAG, "オーディオフォーカスを取得できないため時報をスキップ");
+            return;
+        }
+
         acquireWakeLock();
-        startAudioFocus();
 
         if (isBeepEnabled && now < targetTime) {
             playBeepChime();
@@ -140,32 +149,71 @@ public class TimeSignalService extends Service {
             pendingVoice = null;
             String voiceId = getVoiceType();
             float volume = prefs.getInt("volume_" + voiceId, 100) / 100f;
-            playChime(voiceId, hour, minute, volume, this::releaseWakeLock);
+            playChime(voiceId, hour, minute, volume, () -> {
+                releaseWakeLock();
+                stopIfIdle();
+            });
         };
         long delay = Math.max(0L, voiceTime - System.currentTimeMillis());
         handler.postAtTime(pendingVoice, SystemClock.uptimeMillis() + delay);
     }
 
+    /** 再生中・待機中のものが無ければサービスを終了する */
+    private void stopIfIdle() {
+        if (!activeChains.isEmpty() || !beepPlayers.isEmpty() || pendingVoice != null) {
+            return;
+        }
+        abandonAudioFocus();
+        releaseWakeLock();
+        if (isForeground) {
+            // 時報が有効なら「時報作動中」通知は残す
+            boolean keepNotification = prefs.getBoolean("signalEnabled", true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(keepNotification ? STOP_FOREGROUND_DETACH : STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(!keepNotification);
+            }
+            isForeground = false;
+        }
+        stopSelf();
+    }
+
     @Override
     public void onDestroy() {
         super.onDestroy();
-        Log.d("TimeSignalService", "サービスが停止されました");
+        Log.d(TAG, "サービスが停止されました");
         if (pendingVoice != null) {
             handler.removeCallbacks(pendingVoice);
             pendingVoice = null;
         }
-        prefs.unregisterOnSharedPreferenceChangeListener(prefListener);
-        if (!prefs.getBoolean("signalEnabled", true)) {
-            ChimeScheduler.cancel(this);
+        for (Chain chain : new ArrayList<>(activeChains)) {
+            chain.cancelSilently();
         }
-        releaseAll(activePlayers.toArray(new MediaPlayer[0]));
+        for (MediaPlayer p : new ArrayList<>(beepPlayers)) {
+            safeRelease(p);
+        }
+        beepPlayers.clear();
+        prepareExecutor.shutdownNow();
+        abandonAudioFocus();
         releaseWakeLock();
-        stopForeground(true);
+        if (!prefs.getBoolean("signalEnabled", true)) {
+            ChimeNotifications.cancel(this);
+        }
     }
 
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    private void startForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(ChimeNotifications.NOTIFICATION_ID, ChimeNotifications.build(this),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(ChimeNotifications.NOTIFICATION_ID, ChimeNotifications.build(this));
+        }
+        isForeground = true;
     }
 
     private void acquireWakeLock() {
@@ -183,196 +231,178 @@ public class TimeSignalService extends Service {
         }
     }
 
-    private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "時報通知",
-                    NotificationManager.IMPORTANCE_LOW
-            );
-            channel.setDescription("時報アプリがバックグラウンドで動作中です");
-            channel.setSound(null, null);
-            channel.enableVibration(false);
-
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager != null) {
-                manager.createNotificationChannel(channel);
-            }
-        }
-    }
-
-    private void showForegroundNotification() {
-        createNotificationChannel();
-
-        Intent notificationIntent = new Intent(this, MainActivity.class);
-        notificationIntent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-
-        PendingIntent pendingIntent = PendingIntent.getActivity(
-                this,
-                0,
-                notificationIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
-
-        Intent stopIntent = new Intent(this, StopServiceReceiver.class);
-        PendingIntent stopPendingIntent = PendingIntent.getBroadcast(this, 0, stopIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("VoiChime")
-                .setContentText("時報作動中")
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentIntent(pendingIntent)
-                .setOngoing(false)
-                .setAutoCancel(false)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setCategory(NotificationCompat.CATEGORY_SERVICE)
-                .setSound(null)
-                .setVibrate(null)
-                .addAction(R.drawable.ic_stop, "停止", stopPendingIntent);
-
-        startForeground(NOTIFICATION_ID, builder.build());
-    }
-
     private void playBeepChime() {
-        MediaPlayer beepPlayer = MediaPlayer.create(this, R.raw.time_signal_beep);
+        MediaPlayer beepPlayer = MediaPlayer.create(this, R.raw.time_signal_beep, AUDIO_ATTRIBUTES,
+                getAudioSessionId());
         if (beepPlayer == null) {
             Log.e(TAG, "ビープ音の MediaPlayer 生成に失敗しました");
             return;
         }
         beepPlayer.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
-        activePlayers.add(beepPlayer);
-        beepPlayer.setOnCompletionListener(mp -> releaseAll(mp));
+        beepPlayers.add(beepPlayer);
+        beepPlayer.setOnCompletionListener(this::onBeepFinished);
         beepPlayer.setOnErrorListener((mp, what, extra) -> {
-            releaseAll(mp);
+            onBeepFinished(mp);
             return true;
         });
         beepPlayer.start();
     }
 
+    private void onBeepFinished(MediaPlayer mp) {
+        beepPlayers.remove(mp);
+        safeRelease(mp);
+        stopIfIdle();
+    }
+
+    private int getAudioSessionId() {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        return am.generateAudioSessionId();
+    }
+
     /**
-     * 音声時報を再生する。onFinished は再生完了・失敗のいずれでも1回呼ばれる。
+     * 音声時報（intro → 時 → 分 → outro）を再生する。
+     * ファイルの準備はバックグラウンドスレッドで行い、再生はメインスレッドで行う。
+     * onFinished は再生完了・失敗・中断のいずれでも1回だけメインスレッドで呼ばれる。
      */
-    public void playChime(String selectedVoice, int hour, int minute, float volume, Runnable onFinished) {
-        MediaPlayer introPlayer = null;
-        MediaPlayer hourPlayer = null;
-        MediaPlayer minutePlayer = null;
-        MediaPlayer outroPlayer = null;
+    private Chain playChime(String selectedVoice, int hour, int minute, float volume, Runnable onFinished) {
+        Chain chain = new Chain(onFinished);
+        activeChains.add(chain);
 
-        File presetFolder = new File(getExternalFilesDir("voice_presets").getAbsolutePath(), selectedVoice);
-        File introFile = new File(presetFolder, selectedVoice + "_intro.wav");
-        File hourFile = new File(presetFolder, selectedVoice + "_hour" + hour + ".wav");
-        File minuteFile = new File(presetFolder, selectedVoice + "_minute" + minute + ".wav");
-        File outroFile = new File(presetFolder, selectedVoice + "_outro.wav");
+        File presetRoot = getExternalFilesDir("voice_presets");
+        prepareExecutor.execute(() -> {
+            MediaPlayer[] players;
+            try {
+                players = preparePlayers(presetRoot, selectedVoice, hour, minute, volume);
+            } catch (Exception e) {
+                Log.e(TAG, "音声ファイルの読み込みに失敗", e);
+                players = null;
+            }
+            final MediaPlayer[] prepared = players;
+            handler.post(() -> chain.start(prepared));
+        });
+        return chain;
+    }
 
-        boolean useExternalFiles = introFile.exists() && hourFile.exists() && minuteFile.exists() && outroFile.exists();
+    /** バックグラウンドスレッドで呼ばれる。失敗時は生成済みのものを解放して null を返す。 */
+    private MediaPlayer[] preparePlayers(File presetRoot, String voice, int hour, int minute, float volume)
+            throws Exception {
+        String[] parts = {"_intro", "_hour" + hour, "_minute" + minute, "_outro"};
+        MediaPlayer[] players = new MediaPlayer[parts.length];
 
-        try {
-            if (useExternalFiles) {
-                introPlayer = new MediaPlayer();
-                hourPlayer = new MediaPlayer();
-                minutePlayer = new MediaPlayer();
-                outroPlayer = new MediaPlayer();
-
-                introPlayer.setDataSource(introFile.getAbsolutePath());
-                hourPlayer.setDataSource(hourFile.getAbsolutePath());
-                minutePlayer.setDataSource(minuteFile.getAbsolutePath());
-                outroPlayer.setDataSource(outroFile.getAbsolutePath());
-
-                introPlayer.prepare();
-                hourPlayer.prepare();
-                minutePlayer.prepare();
-                outroPlayer.prepare();
-            } else {
-                int introResId = getResources().getIdentifier(selectedVoice + "_intro", "raw", getPackageName());
-                int hourResId = getResources().getIdentifier(selectedVoice + "_hour" + hour, "raw", getPackageName());
-                int minuteResId = getResources().getIdentifier(selectedVoice + "_minute" + minute, "raw", getPackageName());
-                int outroResId = getResources().getIdentifier(selectedVoice + "_outro", "raw", getPackageName());
-
-                if (introResId == 0 || hourResId == 0 || minuteResId == 0 || outroResId == 0) {
-                    Log.w(TAG, "音声ファイルが見つかりません: intro=" + introResId + ", hour=" + hourResId + ", minute=" + minuteResId + ", outro=" + outroResId);
-                    finishPlayback(onFinished);
-                    return;
+        File presetFolder = presetRoot != null ? new File(presetRoot, voice) : null;
+        boolean useExternalFiles = presetFolder != null;
+        if (useExternalFiles) {
+            for (String part : parts) {
+                if (!new File(presetFolder, voice + part + ".wav").exists()) {
+                    useExternalFiles = false;
+                    break;
                 }
-
-                introPlayer = MediaPlayer.create(this, introResId);
-                hourPlayer = MediaPlayer.create(this, hourResId);
-                minutePlayer = MediaPlayer.create(this, minuteResId);
-                outroPlayer = MediaPlayer.create(this, outroResId);
             }
-
-            if (introPlayer == null || hourPlayer == null || minutePlayer == null || outroPlayer == null) {
-                throw new IllegalStateException("MediaPlayer の生成に失敗しました");
-            }
-
-            introPlayer.setVolume(volume, volume);
-            hourPlayer.setVolume(volume, volume);
-            minutePlayer.setVolume(volume, volume);
-            outroPlayer.setVolume(volume, volume);
-        } catch (Exception e) {
-            Log.e(TAG, "音声ファイルの読み込みに失敗", e);
-            releaseAll(introPlayer, hourPlayer, minutePlayer, outroPlayer);
-            finishPlayback(onFinished);
-            return;
         }
-
-        final MediaPlayer intro = introPlayer;
-        final MediaPlayer hourP = hourPlayer;
-        final MediaPlayer minuteP = minutePlayer;
-        final MediaPlayer outro = outroPlayer;
-        for (MediaPlayer p : new MediaPlayer[]{intro, hourP, minuteP, outro}) {
-            // パート切り替え中に CPU がスリープしないようにする
-            p.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
-            activePlayers.add(p);
-        }
-        final boolean[] finished = {false};
-        final Runnable cleanup = () -> {
-            if (finished[0]) return;
-            finished[0] = true;
-            releaseAll(intro, hourP, minuteP, outro);
-            finishPlayback(onFinished);
-        };
-
-        MediaPlayer.OnErrorListener errorListener = (mp, what, extra) -> {
-            Log.e(TAG, "再生エラー what=" + what + " extra=" + extra);
-            cleanup.run();
-            return true;
-        };
-        intro.setOnErrorListener(errorListener);
-        hourP.setOnErrorListener(errorListener);
-        minuteP.setOnErrorListener(errorListener);
-        outro.setOnErrorListener(errorListener);
-
-        intro.setOnCompletionListener(mp -> hourP.start());
-        hourP.setOnCompletionListener(mp -> minuteP.start());
-        minuteP.setOnCompletionListener(mp -> outro.start());
-        outro.setOnCompletionListener(mp -> cleanup.run());
 
         try {
-            intro.start();
+            for (int i = 0; i < parts.length; i++) {
+                if (useExternalFiles) {
+                    MediaPlayer p = new MediaPlayer();
+                    players[i] = p;
+                    p.setAudioAttributes(AUDIO_ATTRIBUTES);
+                    p.setDataSource(new File(presetFolder, voice + parts[i] + ".wav").getAbsolutePath());
+                    p.prepare();
+                } else {
+                    int resId = getResources().getIdentifier(voice + parts[i], "raw", getPackageName());
+                    if (resId == 0) {
+                        throw new IllegalStateException("音声ファイルが見つかりません: " + voice + parts[i]);
+                    }
+                    players[i] = MediaPlayer.create(this, resId, AUDIO_ATTRIBUTES, getAudioSessionId());
+                    if (players[i] == null) {
+                        throw new IllegalStateException("MediaPlayer の生成に失敗しました: " + voice + parts[i]);
+                    }
+                }
+                players[i].setVolume(volume, volume);
+                players[i].setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
+            }
+            return players;
         } catch (Exception e) {
-            Log.e(TAG, "introPlayer の再生中に例外", e);
-            cleanup.run();
+            for (MediaPlayer p : players) safeRelease(p);
+            throw e;
         }
     }
 
-    private void finishPlayback(Runnable onFinished) {
-        abandonAudioFocus();
-        if (onFinished != null) {
-            onFinished.run();
+    /** intro → 時 → 分 → outro の連続再生 */
+    private class Chain {
+        private final Runnable onFinished;
+        private MediaPlayer[] players;
+        private boolean finished = false;
+
+        Chain(Runnable onFinished) {
+            this.onFinished = onFinished;
+        }
+
+        /** メインスレッドで呼ぶ */
+        void start(MediaPlayer[] prepared) {
+            if (finished) {
+                // 準備中にキャンセルされた
+                if (prepared != null) for (MediaPlayer p : prepared) safeRelease(p);
+                return;
+            }
+            if (prepared == null) {
+                finish();
+                return;
+            }
+            players = prepared;
+            MediaPlayer.OnErrorListener errorListener = (mp, what, extra) -> {
+                Log.e(TAG, "再生エラー what=" + what + " extra=" + extra);
+                finish();
+                return true;
+            };
+            for (int i = 0; i < players.length; i++) {
+                final int next = i + 1;
+                players[i].setOnErrorListener(errorListener);
+                players[i].setOnCompletionListener(mp -> {
+                    if (finished) return;
+                    if (next < players.length) {
+                        players[next].start();
+                    } else {
+                        finish();
+                    }
+                });
+            }
+            try {
+                players[0].start();
+            } catch (Exception e) {
+                Log.e(TAG, "再生開始時に例外", e);
+                finish();
+            }
+        }
+
+        /** 再生を終了してリソースを解放し、onFinished を呼ぶ */
+        void finish() {
+            if (finished) return;
+            release();
+            if (onFinished != null) onFinished.run();
+        }
+
+        /** onFinished を呼ばずに解放する（onDestroy 用） */
+        void cancelSilently() {
+            if (finished) return;
+            release();
+        }
+
+        private void release() {
+            finished = true;
+            if (players != null) {
+                for (MediaPlayer p : players) safeRelease(p);
+            }
+            activeChains.remove(this);
+            if (currentPreview == this) currentPreview = null;
         }
     }
 
-    private void releaseAll(MediaPlayer... players) {
-        for (MediaPlayer p : players) {
-            if (p != null) {
-                activePlayers.remove(p);
-                try {
-                    p.release();
-                } catch (Exception ignored) {
-                }
-            }
+    private static void safeRelease(MediaPlayer p) {
+        if (p == null) return;
+        try {
+            p.release();
+        } catch (Exception ignored) {
         }
     }
 
@@ -391,20 +421,35 @@ public class TimeSignalService extends Service {
         return selectedVoiceId;
     }
 
-    private void startAudioFocus() {
-        AudioManager audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        int result = audioManager.requestAudioFocus(
-                focusChangeListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-        );
-        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            Log.w(TAG, "Audio focus not granted.");
+    /** @return フォーカスを取得できたら true */
+    private boolean requestAudioFocus() {
+        if (hasAudioFocus) return true;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        int result;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (focusRequest == null) {
+                focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(AUDIO_ATTRIBUTES)
+                        .setOnAudioFocusChangeListener(focusChangeListener)
+                        .build();
+            }
+            result = am.requestAudioFocus(focusRequest);
+        } else {
+            result = am.requestAudioFocus(focusChangeListener, AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
         }
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        return hasAudioFocus;
     }
 
     private void abandonAudioFocus() {
-        AudioManager audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        audioManager.abandonAudioFocus(focusChangeListener);
+        if (!hasAudioFocus) return;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
+            am.abandonAudioFocusRequest(focusRequest);
+        } else {
+            am.abandonAudioFocus(focusChangeListener);
+        }
+        hasAudioFocus = false;
     }
 }
