@@ -21,7 +21,10 @@
 
 4. 音声ファイルを追加する
 
-   音声ファイルはPC等とスマートフォンを接続し、`内部共有ストレージ\Android\data\com.tsudetsun.voichime\files\voice_presets\(識別子)`内に保存してください。
+   設定画面で追加したプリセットを選択し、「音声ファイルを取り込む」から音声ファイル（複数選択可）を選んでください。
+   ファイル名の末尾が `_hour7.wav` や `_minute30.wav` のように命名規則に合っていれば、識別子の部分は自動で付け替えて取り込まれます。
+
+   PC等とスマートフォンを接続し、`内部共有ストレージ\Android\data\com.tsudetsun.voichime\files\voice_presets\(識別子)`内に直接保存することもできます（Android 11以降は端末によってはPC接続でのみアクセス可能）。
 
    [プリセット追加用台本](https://github.com/tsudetsun/VoiChime/blob/master/%E3%83%97%E3%83%AA%E3%82%BB%E3%83%83%E3%83%88%E8%BF%BD%E5%8A%A0%E7%94%A8%E5%8F%B0%E6%9C%AC.txt)にそれぞれの音声の台本を書いています。合成音声等で読ませる場合にご活用ください。
 

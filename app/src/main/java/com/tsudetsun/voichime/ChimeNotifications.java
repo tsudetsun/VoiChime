@@ -27,10 +27,10 @@ public final class ChimeNotifications {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    "時報通知",
+                    context.getString(R.string.notification_channel_name),
                     NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("時報が有効であることを表示します");
+            channel.setDescription(context.getString(R.string.notification_channel_description));
             channel.setSound(null, null);
             channel.enableVibration(false);
 
@@ -55,7 +55,7 @@ public final class ChimeNotifications {
 
         return new NotificationCompat.Builder(context, CHANNEL_ID)
                 .setContentTitle("VoiChime")
-                .setContentText("時報作動中")
+                .setContentText(context.getString(R.string.notification_text))
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentIntent(pendingIntent)
                 .setOngoing(false)
@@ -65,7 +65,7 @@ public final class ChimeNotifications {
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setSound(null)
                 .setVibrate(null)
-                .addAction(R.drawable.ic_stop, "停止", stopPendingIntent)
+                .addAction(R.drawable.ic_stop, context.getString(R.string.notification_stop), stopPendingIntent)
                 .build();
     }
 
