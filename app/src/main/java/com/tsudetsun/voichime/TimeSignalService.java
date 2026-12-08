@@ -20,6 +20,8 @@ import androidx.core.app.NotificationCompat;
 
 import java.io.File;
 import java.util.Calendar;
+import java.util.HashSet;
+import java.util.Set;
 import android.util.Log;
 
 public class TimeSignalService extends Service {
@@ -40,6 +42,8 @@ public class TimeSignalService extends Service {
     private PowerManager.WakeLock wakeLock;
     private SharedPreferences prefs;
     private Runnable pendingVoice;
+    /** 再生中の MediaPlayer を強参照で保持する（GC で回収されて再生が途中で止まるのを防ぐ） */
+    private final Set<MediaPlayer> activePlayers = new HashSet<>();
 
     // 設定変更（間隔・ビープ・ON/OFF）時にアラームを組み直す
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (p, key) -> {
@@ -73,7 +77,7 @@ public class TimeSignalService extends Service {
             float volume = intent.getFloatExtra("volume", 1.0f);
             playChime(voiceId, 0, 0, volume, () -> {
                 // 時報がOFFなら試聴後にサービスを終了する
-                if (!prefs.getBoolean("signalEnabled", true)) {
+                if (!prefs.getBoolean("signalEnabled", true) && activePlayers.isEmpty()) {
                     stopSelf();
                 }
             });
@@ -154,6 +158,7 @@ public class TimeSignalService extends Service {
         if (!prefs.getBoolean("signalEnabled", true)) {
             ChimeScheduler.cancel(this);
         }
+        releaseAll(activePlayers.toArray(new MediaPlayer[0]));
         releaseWakeLock();
         stopForeground(true);
     }
@@ -236,9 +241,11 @@ public class TimeSignalService extends Service {
             Log.e(TAG, "ビープ音の MediaPlayer 生成に失敗しました");
             return;
         }
-        beepPlayer.setOnCompletionListener(MediaPlayer::release);
+        beepPlayer.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
+        activePlayers.add(beepPlayer);
+        beepPlayer.setOnCompletionListener(mp -> releaseAll(mp));
         beepPlayer.setOnErrorListener((mp, what, extra) -> {
-            mp.release();
+            releaseAll(mp);
             return true;
         });
         beepPlayer.start();
@@ -314,6 +321,11 @@ public class TimeSignalService extends Service {
         final MediaPlayer hourP = hourPlayer;
         final MediaPlayer minuteP = minutePlayer;
         final MediaPlayer outro = outroPlayer;
+        for (MediaPlayer p : new MediaPlayer[]{intro, hourP, minuteP, outro}) {
+            // パート切り替え中に CPU がスリープしないようにする
+            p.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
+            activePlayers.add(p);
+        }
         final boolean[] finished = {false};
         final Runnable cleanup = () -> {
             if (finished[0]) return;
@@ -352,9 +364,10 @@ public class TimeSignalService extends Service {
         }
     }
 
-    private static void releaseAll(MediaPlayer... players) {
+    private void releaseAll(MediaPlayer... players) {
         for (MediaPlayer p : players) {
             if (p != null) {
+                activePlayers.remove(p);
                 try {
                     p.release();
                 } catch (Exception ignored) {
