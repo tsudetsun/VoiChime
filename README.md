@@ -29,7 +29,7 @@
 6. 「インストール」をタップ
 7. VoiChimeを起動し、通知の権限を許可
 
-※プリセットは自動で更新されないので、デフォルトで新しくプリセットが追加された際はアンインストールしてから再インストールしてください
+※アプリ更新で標準プリセットが追加された場合は、起動時に自動でプリセット一覧へ追加されます
 
 ## クレジット
 
@@ -44,16 +44,14 @@
 ### ビルド環境
 
 * Android Studio Hedgehog 以上
-* Kotlin / Java
+* Java
 * minSdkVersion: 24
 
 ### 使用ライブラリ
 
-* ExoPlayer – Apache License 2.0
 * AndroidX AppCompat – Apache License 2.0
 * AndroidX Core – Apache License 2.0
 * Material Components – Apache License 2.0
-* Kotlin Standard Library – Apache License 2.0
 
 ---
 製作: tsudetsun

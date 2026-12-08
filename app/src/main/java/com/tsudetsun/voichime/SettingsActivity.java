@@ -1,27 +1,23 @@
 package com.tsudetsun.voichime;
 
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
+import android.app.AlertDialog;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.media.MediaPlayer;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
+import android.provider.OpenableColumns;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.method.LinkMovementMethod;
 import android.text.style.ClickableSpan;
+import android.util.Log;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
-
-import androidx.activity.OnBackPressedCallback;
-import androidx.appcompat.app.AppCompatActivity;
-import android.app.AlertDialog;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -29,490 +25,375 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AppCompatActivity;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class SettingsActivity extends AppCompatActivity {
-    private boolean presetChanged = false;
+    private static final String TAG = "SettingsActivity";
+    /** プリセット1つに必要な音声ファイル数（intro/outro + 24時間 + 8種類の分） */
+    private static final int REQUIRED_FILE_COUNT = 2 + 24 + 8;
+
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final List<PresetRepository.Preset> presets = new ArrayList<>();
+
+    private SharedPreferences prefs;
+    private PresetRepository presetRepository;
+    private Spinner spinner;
+    private LinearLayout controlPanel;
+    private TextView nameText;
+    private SeekBar volumeBar;
+    private int selectedPresetIndex = -1;
+
+    private final ActivityResultLauncher<String[]> importLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(), this::importVoiceFiles);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
 
-        SharedPreferences prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        presetRepository = new PresetRepository(this);
 
-        // ビープ音の設定
         CheckBox beepCheckbox = findViewById(R.id.checkbox_beep);
         beepCheckbox.setChecked(prefs.getBoolean("beepEnabled", true));
         beepCheckbox.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs.edit().putBoolean("beepEnabled", isChecked).apply();
+            ChimeScheduler.refresh(this);
         });
 
-        Button btnAddPreset = findViewById(R.id.btnAddPreset);
-        btnAddPreset.setOnClickListener(v -> {
-            EditText inputDisplay = new EditText(SettingsActivity.this);
-            inputDisplay.setHint("表示名（例: わたしの声）");
+        findViewById(R.id.btnAddPreset).setOnClickListener(v -> showAddPresetDialog());
 
-            EditText inputId = new EditText(SettingsActivity.this);
-            inputId.setHint("識別子（半角英数のみ）");
+        setupHelpLink();
 
-            LinearLayout layout = new LinearLayout(SettingsActivity.this);
-            layout.setOrientation(LinearLayout.VERTICAL);
-            layout.addView(inputDisplay);
-            layout.addView(inputId);
+        findViewById(R.id.btnCredits).setOnClickListener(v ->
+                startActivity(new Intent(this, CreditActivity.class)));
+        findViewById(R.id.btnBack).setOnClickListener(v -> finish());
 
-            new AlertDialog.Builder(SettingsActivity.this)
-                    .setTitle("新しいプリセットを追加")
-                    .setView(layout)
-                    .setPositiveButton("追加", (dialog, which) -> {
-                        String displayName = inputDisplay.getText().toString().trim();
-                        String voiceId = inputId.getText().toString().trim();
+        spinner = findViewById(R.id.spinnerPresets);
+        controlPanel = findViewById(R.id.presetControlPanel);
+        nameText = findViewById(R.id.textPresetName);
+        volumeBar = findViewById(R.id.seekBarVolume);
 
-                        if (displayName.isEmpty() || voiceId.isEmpty()) {
-                            Toast.makeText(this, "両方の項目を入力してください", Toast.LENGTH_SHORT).show();
-                            return;
-                        }
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                selectedPresetIndex = position;
+                PresetRepository.Preset preset = getSelectedPreset();
+                if (preset == null) return;
+                controlPanel.setVisibility(View.VISIBLE);
+                nameText.setText(getString(R.string.preset_display_name, preset.displayName));
+                volumeBar.setProgress(prefs.getInt("volume_" + preset.voiceId, 100));
+            }
 
-                        // 英数字チェック
-                        if (!voiceId.matches("^[a-zA-Z0-9_]+$")) {
-                            Toast.makeText(this, "識別子は半角英数字のみ使用できます", Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-
-                        // フォルダ作成
-                        File presetFolder = new File(getExternalFilesDir("voice_presets").getAbsolutePath(), voiceId);
-                        if (presetFolder.exists()) {
-                            new AlertDialog.Builder(SettingsActivity.this)
-                                    .setTitle("プリセットの上書き")
-                                    .setMessage("同じ識別子のプリセットがすでに存在します。上書きしますか？")
-                                    .setPositiveButton("上書きする", (dialog1, which1) -> {
-                                        savePreset(displayName, voiceId, presetFolder);
-                                    })
-                                    .setNegativeButton("キャンセル", null)
-                                    .show();
-                        } else {
-                            boolean created = presetFolder.mkdirs();
-                            if (created) {
-                                savePreset(displayName, voiceId, presetFolder);
-                            } else {
-                                Toast.makeText(this, "フォルダ作成に失敗しました", Toast.LENGTH_SHORT).show();
-                            }
-                        }
-
-                        boolean created = presetFolder.mkdirs();
-                        if (created) {
-                            savePreset(displayName, voiceId, presetFolder);
-                        } else {
-                            Toast.makeText(this, "フォルダ作成に失敗しました", Toast.LENGTH_SHORT).show();
-                        }
-                    })
-                    .setNegativeButton("キャンセル", null)
-                    .show();
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+                selectedPresetIndex = -1;
+                controlPanel.setVisibility(View.GONE);
+            }
         });
 
+        findViewById(R.id.btnPlayPreview).setOnClickListener(v -> playPreview());
+        findViewById(R.id.btnImportFiles).setOnClickListener(v -> {
+            PresetRepository.Preset preset = getSelectedPreset();
+            if (preset == null) return;
+            if (PresetRepository.RANDOM_VOICE_ID.equals(preset.voiceId)) {
+                Toast.makeText(this, R.string.error_builtin_import, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            importLauncher.launch(new String[]{"audio/*"});
+        });
+        findViewById(R.id.btnRenamePreset).setOnClickListener(v -> showRenameDialog());
+        findViewById(R.id.btnDeletePreset).setOnClickListener(v -> showDeleteDialog());
+
+        volumeBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {}
+
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                PresetRepository.Preset preset = getSelectedPreset();
+                if (preset == null) return;
+                prefs.edit().putInt("volume_" + preset.voiceId, seekBar.getProgress()).apply();
+                Toast.makeText(SettingsActivity.this, R.string.volume_saved, Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        reloadPresets(null);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        ioExecutor.shutdown();
+    }
+
+    private PresetRepository.Preset getSelectedPreset() {
+        if (selectedPresetIndex < 0 || selectedPresetIndex >= presets.size()) return null;
+        return presets.get(selectedPresetIndex);
+    }
+
+    /** プリセット一覧を読み直す。selectVoiceId があればそれを選択する */
+    private void reloadPresets(String selectVoiceId) {
+        presets.clear();
+        presets.addAll(presetRepository.load());
+
+        List<String> names = new ArrayList<>();
+        for (PresetRepository.Preset p : presets) names.add(p.displayName);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, names);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+
+        int index = selectVoiceId != null ? PresetRepository.indexOf(presets, selectVoiceId) : -1;
+        if (index >= 0) {
+            spinner.setSelection(index);
+        }
+        selectedPresetIndex = index >= 0 ? index : (presets.isEmpty() ? -1 : 0);
+    }
+
+    private void setupHelpLink() {
         TextView hintText = findViewById(R.id.preset_add_hint);
-        SpannableString spannable = new SpannableString("プリセットの追加方法はここ");
-
-        ClickableSpan clickableSpan = new ClickableSpan() {
+        String label = getString(R.string.preset_add_hint);
+        SpannableString spannable = new SpannableString(label);
+        spannable.setSpan(new ClickableSpan() {
             @Override
             public void onClick(View widget) {
-                Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/tsudetsun/VoiChime/blob/master/how_to_make_preset.md"));
-                widget.getContext().startActivity(browserIntent);
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(getString(R.string.preset_help_url))));
             }
-        };
-
-        spannable.setSpan(clickableSpan, 0, 13, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }, 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         hintText.setText(spannable);
         hintText.setMovementMethod(LinkMovementMethod.getInstance());
-
-        // クレジットボタン
-        Button btnCredits = findViewById(R.id.btnCredits);
-        btnCredits.setOnClickListener(v -> {
-            Intent intent = new Intent(SettingsActivity.this, CreditActivity.class);
-            startActivity(intent);
-        });
-
-        // 戻るボタン
-        Button btnBack = findViewById(R.id.btnBack);
-        btnBack.setOnClickListener(v -> {
-            if (presetChanged) {
-                Intent resultIntent = new Intent();
-                resultIntent.putExtra("presetChanged", true);
-                setResult(RESULT_OK, resultIntent);
-            }
-            finish();
-        });
-
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-            @Override
-            public void handleOnBackPressed() {
-                if (presetChanged) {
-                    Intent resultIntent = new Intent();
-                    resultIntent.putExtra("presetChanged", true);
-                    setResult(RESULT_OK, resultIntent);
-                }
-                finish();
-            }
-        });
-
-        setupPresetDropdown();
     }
 
-    private JSONArray presetArray;
-    private int selectedPresetIndex = -1;
+    private void showAddPresetDialog() {
+        EditText inputDisplay = new EditText(this);
+        inputDisplay.setHint(R.string.add_preset_display_hint);
+        EditText inputId = new EditText(this);
+        inputId.setHint(R.string.add_preset_id_hint);
 
-    private void setupPresetDropdown(String selectedVoiceId) {
-        Spinner spinner = findViewById(R.id.spinnerPresets);
-        TextView nameText = findViewById(R.id.textPresetName);
-        SeekBar volumeBar = findViewById(R.id.seekBarVolume);
-        Button renameBtn = findViewById(R.id.btnRenamePreset);
-        Button deleteBtn = findViewById(R.id.btnDeletePreset);
-        LinearLayout controlPanel = findViewById(R.id.presetControlPanel);
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.addView(inputDisplay);
+        layout.addView(inputId);
 
-        File presetJson = new File(getExternalFilesDir(null), "voice_presets/presets.json");
-        if (!presetJson.exists()) return;
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.add_preset_title)
+                .setView(layout)
+                .setPositiveButton(R.string.add, (dialog, which) -> {
+                    String displayName = inputDisplay.getText().toString().trim();
+                    String voiceId = inputId.getText().toString().trim();
 
-        try {
-            BufferedReader reader = new BufferedReader(new FileReader(presetJson));
-            StringBuilder builder = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) builder.append(line);
-            reader.close();
+                    if (displayName.isEmpty() || voiceId.isEmpty()) {
+                        Toast.makeText(this, R.string.error_fill_both, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (!PresetRepository.isValidVoiceId(voiceId)) {
+                        Toast.makeText(this, R.string.error_invalid_id, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (PresetRepository.isBuiltin(voiceId)) {
+                        Toast.makeText(this, R.string.error_builtin_id, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (PresetRepository.isDisplayNameTaken(presetRepository.load(), displayName, voiceId)) {
+                        Toast.makeText(this, R.string.error_display_name_taken, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
 
-            presetArray = new JSONArray(builder.toString());
-            List<String> displayNames = new ArrayList<>();
-            List<String> voiceIds = new ArrayList<>();
-            for (int i = 0; i < presetArray.length(); i++) {
-                JSONObject preset = presetArray.getJSONObject(i);
-                displayNames.add(presetArray.getJSONObject(i).getString("displayName"));
-                voiceIds.add(preset.getString("voiceId"));
-            }
+                    File presetFolder = presetRepository.getPresetFolder(voiceId);
+                    if (presetFolder.exists()) {
+                        new AlertDialog.Builder(this)
+                                .setTitle(R.string.overwrite_title)
+                                .setMessage(R.string.overwrite_message)
+                                .setPositiveButton(R.string.overwrite, (d, w) -> savePreset(displayName, voiceId))
+                                .setNegativeButton(R.string.cancel, null)
+                                .show();
+                    } else if (presetFolder.mkdirs()) {
+                        savePreset(displayName, voiceId);
+                    } else {
+                        Toast.makeText(this, R.string.error_create_folder, Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
 
-            ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, displayNames);
-            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-            spinner.setAdapter(adapter);
+    private void savePreset(String displayName, String voiceId) {
+        List<PresetRepository.Preset> list = presetRepository.load();
+        PresetRepository.Preset newPreset = new PresetRepository.Preset(displayName, voiceId);
+        int existingIndex = PresetRepository.indexOf(list, voiceId);
+        if (existingIndex >= 0) {
+            list.set(existingIndex, newPreset);
+        } else {
+            list.add(newPreset);
+        }
 
-            int indexToSelect = voiceIds.indexOf(selectedVoiceId);
-            if (indexToSelect >= 0) {
-                spinner.setSelection(indexToSelect);
-                selectedPresetIndex = indexToSelect;
+        if (presetRepository.save(list)) {
+            Toast.makeText(this, R.string.preset_saved, Toast.LENGTH_SHORT).show();
+            reloadPresets(voiceId);
+        } else {
+            Toast.makeText(this, R.string.error_save_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showRenameDialog() {
+        PresetRepository.Preset preset = getSelectedPreset();
+        if (preset == null) return;
+
+        EditText input = new EditText(this);
+        input.setText(preset.displayName);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.rename_title)
+                .setView(input)
+                .setPositiveButton(R.string.change, (dialog, which) -> {
+                    String newName = input.getText().toString().trim();
+                    if (newName.isEmpty()) return;
+                    List<PresetRepository.Preset> list = presetRepository.load();
+                    if (PresetRepository.isDisplayNameTaken(list, newName, preset.voiceId)) {
+                        Toast.makeText(this, R.string.error_display_name_taken, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int index = PresetRepository.indexOf(list, preset.voiceId);
+                    if (index < 0) return;
+                    list.set(index, new PresetRepository.Preset(newName, preset.voiceId));
+                    if (presetRepository.save(list)) {
+                        reloadPresets(preset.voiceId);
+                    } else {
+                        Toast.makeText(this, R.string.error_save_failed, Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
+    private void showDeleteDialog() {
+        PresetRepository.Preset preset = getSelectedPreset();
+        if (preset == null) return;
+        if (PresetRepository.isBuiltin(preset.voiceId)) {
+            Toast.makeText(this, R.string.error_builtin_delete, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.delete_title)
+                .setMessage(getString(R.string.delete_message, preset.displayName))
+                .setPositiveButton(R.string.delete, (dialog, which) -> {
+                    List<PresetRepository.Preset> list = presetRepository.load();
+                    int index = PresetRepository.indexOf(list, preset.voiceId);
+                    if (index >= 0) list.remove(index);
+                    if (!presetRepository.save(list)) {
+                        Toast.makeText(this, R.string.error_save_failed, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    PresetRepository.deleteRecursive(presetRepository.getPresetFolder(preset.voiceId));
+
+                    // 選択中の音声を削除した場合は標準に戻す
+                    SharedPreferences.Editor editor = prefs.edit();
+                    if (preset.voiceId.equals(prefs.getString("voiceType", PresetRepository.DEFAULT_VOICE_ID))) {
+                        editor.putString("voiceType", PresetRepository.DEFAULT_VOICE_ID);
+                    }
+                    editor.remove("volume_" + preset.voiceId).apply();
+
+                    reloadPresets(null);
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
+    private void playPreview() {
+        PresetRepository.Preset preset = getSelectedPreset();
+        if (preset == null) return;
+
+        Intent intent = new Intent(this, TimeSignalService.class);
+        intent.putExtra("selectedVoice", preset.voiceId);
+        intent.putExtra("isPreview", true);
+        intent.putExtra("volume", volumeBar.getProgress() / 100f);
+        startService(intent);
+    }
+
+    /**
+     * 選択した音声ファイルを、選択中プリセットのフォルダへ命名規則に合わせてコピーする。
+     * 例: 「hogehoge_hour7.wav」→「(識別子)_hour7.wav」
+     */
+    private void importVoiceFiles(List<Uri> uris) {
+        PresetRepository.Preset preset = getSelectedPreset();
+        if (preset == null || uris == null || uris.isEmpty()) return;
+
+        File folder = presetRepository.getPresetFolder(preset.voiceId);
+        ContentResolver resolver = getContentResolver();
+        ioExecutor.execute(() -> {
+            int imported = 0;
+            int skipped = 0;
+            boolean failed = false;
+            if (!folder.exists() && !folder.mkdirs()) {
+                failed = true;
             } else {
-                selectedPresetIndex = -1;
-            }
-
-            spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-                @Override
-                public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                    selectedPresetIndex = position;
-                    JSONObject preset = presetArray.optJSONObject(position);
-                    if (preset != null) {
-                        controlPanel.setVisibility(View.VISIBLE);
-                        nameText.setText("表示名: " + preset.optString("displayName"));
-                        String voiceId = preset.optString("voiceId");
-                        SharedPreferences prefs = getSharedPreferences("settings", MODE_PRIVATE);
-                        int savedVolume = prefs.getInt("volume_" + voiceId, 50); // デフォルト100%
-                        volumeBar.setProgress(savedVolume);
+                for (Uri uri : uris) {
+                    String target = PresetRepository.toPresetFileName(queryDisplayName(resolver, uri), preset.voiceId);
+                    if (target == null) {
+                        skipped++;
+                        continue;
+                    }
+                    try (InputStream in = resolver.openInputStream(uri);
+                         OutputStream out = new FileOutputStream(new File(folder, target))) {
+                        if (in == null) throw new java.io.IOException("openInputStream returned null");
+                        byte[] buffer = new byte[8192];
+                        int n;
+                        while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
+                        imported++;
+                    } catch (Exception e) {
+                        Log.e(TAG, "取り込みに失敗: " + uri, e);
+                        failed = true;
                     }
                 }
-
-                @Override
-                public void onNothingSelected(AdapterView<?> parent) {
-                    controlPanel.setVisibility(View.GONE);
-                }
-            });
-
-            renameBtn.setOnClickListener(v -> {
-                if (selectedPresetIndex < 0) return;
-                JSONObject preset = presetArray.optJSONObject(selectedPresetIndex);
-                String voiceId = preset.optString("voiceId");
-
-                EditText input = new EditText(this);
-                input.setText(preset.optString("displayName"));
-                new AlertDialog.Builder(this)
-                        .setTitle("表示名を変更")
-                        .setView(input)
-                        .setPositiveButton("変更", (dialog, which) -> {
-                            try {
-                                preset.put("displayName", input.getText().toString());
-                                FileWriter writer = new FileWriter(presetJson);
-                                writer.write(presetArray.toString());
-                                writer.close();
-
-                                setupPresetDropdown(voiceId);
-                            } catch (Exception e) {
-                                e.printStackTrace();
-                            }
-                        })
-                        .setNegativeButton("キャンセル", null)
-                        .show();
-            });
-
-            deleteBtn.setOnClickListener(v -> {
-                if (selectedPresetIndex < 0) return;
-                JSONObject preset = presetArray.optJSONObject(selectedPresetIndex);
-                String voiceId = preset.optString("voiceId");
-                new AlertDialog.Builder(this)
-                        .setTitle("削除確認")
-                        .setMessage("プリセット「" + preset.optString("displayName") + "」を削除しますか？")
-                        .setPositiveButton("削除", (dialog, which) -> {
-                            try {
-                                presetArray.remove(selectedPresetIndex);
-                                FileWriter writer = new FileWriter(presetJson);
-                                writer.write(presetArray.toString());
-                                writer.close();
-
-                                File folder = new File(getExternalFilesDir("voice_presets"), voiceId);
-                                deleteRecursive(folder);
-
-                                setupPresetDropdown(); // 再読み込み
-                            } catch (Exception e) {
-                                e.printStackTrace();
-                            }
-                        })
-                        .setNegativeButton("キャンセル", null)
-                        .show();
-            });
-
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-
-        Button playBtn = findViewById(R.id.btnPlayPreview);
-        SeekBar volumeSeekBar = findViewById(R.id.seekBarVolume); // ← 音量バー
-
-        playBtn.setOnClickListener(v -> {
-            if (selectedPresetIndex < 0) return;
-            JSONObject preset = presetArray.optJSONObject(selectedPresetIndex);
-            String voiceId = preset.optString("voiceId");
-
-            int currentVolume = volumeSeekBar.getProgress(); // 0〜100
-            float volume = currentVolume / 100f; // 0.0〜1.0 に変換
-
-            Intent intent = new Intent(this, TimeSignalService.class);
-            intent.putExtra("selectedVoice", voiceId);
-            intent.putExtra("isPreview", true);
-            intent.putExtra("volume", volume);
-            startService(intent);
-        });
-
-        volumeBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {}
-
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {
-                if (selectedPresetIndex < 0) return;
-                JSONObject preset = presetArray.optJSONObject(selectedPresetIndex);
-                String voiceId = preset.optString("voiceId");
-
-                SharedPreferences prefs = getSharedPreferences("settings", MODE_PRIVATE);
-                prefs.edit().putInt("volume_" + voiceId, seekBar.getProgress()).apply();
-                Toast.makeText(getApplicationContext(), "音量を保存しました", Toast.LENGTH_SHORT).show();
             }
+            String[] files = folder.list();
+            int missing = Math.max(0, REQUIRED_FILE_COUNT - (files == null ? 0 : countVoiceFiles(files, preset.voiceId)));
+
+            final int importedCount = imported;
+            final int skippedCount = skipped;
+            final boolean anyFailed = failed;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                StringBuilder message = new StringBuilder(
+                        getString(R.string.import_result, importedCount, skippedCount));
+                if (anyFailed) message.append('\n').append(getString(R.string.import_failed));
+                if (missing > 0) message.append('\n').append(getString(R.string.import_missing, missing));
+                new AlertDialog.Builder(this)
+                        .setTitle(R.string.import_voice_files)
+                        .setMessage(message)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show();
+            });
         });
     }
 
-    private void setupPresetDropdown() {
-        Spinner spinner = findViewById(R.id.spinnerPresets);
-        TextView nameText = findViewById(R.id.textPresetName);
-        SeekBar volumeBar = findViewById(R.id.seekBarVolume);
-        Button renameBtn = findViewById(R.id.btnRenamePreset);
-        Button deleteBtn = findViewById(R.id.btnDeletePreset);
-        LinearLayout controlPanel = findViewById(R.id.presetControlPanel);
-
-        File presetJson = new File(getExternalFilesDir(null), "voice_presets/presets.json");
-        if (!presetJson.exists()) return;
-
-        try {
-            BufferedReader reader = new BufferedReader(new FileReader(presetJson));
-            StringBuilder builder = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) builder.append(line);
-            reader.close();
-
-            presetArray = new JSONArray(builder.toString());
-            List<String> displayNames = new ArrayList<>();
-            for (int i = 0; i < presetArray.length(); i++) {
-                displayNames.add(presetArray.getJSONObject(i).getString("displayName"));
-            }
-
-            ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, displayNames);
-            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-            spinner.setAdapter(adapter);
-
-            spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-                @Override
-                public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                    selectedPresetIndex = position;
-                    JSONObject preset = presetArray.optJSONObject(position);
-                    if (preset != null) {
-                        controlPanel.setVisibility(View.VISIBLE);
-                        nameText.setText("表示名: " + preset.optString("displayName"));
-                        String voiceId = preset.optString("voiceId");
-                        SharedPreferences prefs = getSharedPreferences("settings", MODE_PRIVATE);
-                        int savedVolume = prefs.getInt("volume_" + voiceId, 50); // デフォルト100%
-                        volumeBar.setProgress(savedVolume);
-                    }
-                }
-
-                @Override
-                public void onNothingSelected(AdapterView<?> parent) {
-                    controlPanel.setVisibility(View.GONE);
-                }
-            });
-
-            renameBtn.setOnClickListener(v -> {
-                if (selectedPresetIndex < 0) return;
-                JSONObject preset = presetArray.optJSONObject(selectedPresetIndex);
-                EditText input = new EditText(this);
-                String voiceId = preset.optString("voiceId");
-                input.setText(preset.optString("displayName"));
-                new AlertDialog.Builder(this)
-                        .setTitle("表示名を変更")
-                        .setView(input)
-                        .setPositiveButton("変更", (dialog, which) -> {
-                            try {
-                                preset.put("displayName", input.getText().toString());
-                                FileWriter writer = new FileWriter(presetJson);
-                                writer.write(presetArray.toString());
-                                writer.close();
-                                setupPresetDropdown(voiceId);
-                            } catch (Exception e) {
-                                e.printStackTrace();
-                            }
-                        })
-                        .setNegativeButton("キャンセル", null)
-                        .show();
-            });
-
-            deleteBtn.setOnClickListener(v -> {
-                if (selectedPresetIndex < 0) return;
-                JSONObject preset = presetArray.optJSONObject(selectedPresetIndex);
-                String voiceId = preset.optString("voiceId");
-                new AlertDialog.Builder(this)
-                        .setTitle("削除確認")
-                        .setMessage("プリセット「" + preset.optString("displayName") + "」を削除しますか？")
-                        .setPositiveButton("削除", (dialog, which) -> {
-                            try {
-                                presetArray.remove(selectedPresetIndex);
-                                FileWriter writer = new FileWriter(presetJson);
-                                writer.write(presetArray.toString());
-                                writer.close();
-
-                                File folder = new File(getExternalFilesDir("voice_presets"), voiceId);
-                                deleteRecursive(folder);
-
-                                setupPresetDropdown(); // 再読み込み
-                            } catch (Exception e) {
-                                e.printStackTrace();
-                            }
-                        })
-                        .setNegativeButton("キャンセル", null)
-                        .show();
-            });
-
-        } catch (Exception e) {
-            e.printStackTrace();
+    private static int countVoiceFiles(String[] names, String voiceId) {
+        int count = 0;
+        for (String name : names) {
+            String normalized = PresetRepository.toPresetFileName(name, voiceId);
+            if (normalized != null && normalized.equals(name)) count++;
         }
-
-        Button playBtn = findViewById(R.id.btnPlayPreview);
-        SeekBar volumeSeekBar = findViewById(R.id.seekBarVolume); // ← 音量バー
-
-        playBtn.setOnClickListener(v -> {
-            if (selectedPresetIndex < 0) return;
-            JSONObject preset = presetArray.optJSONObject(selectedPresetIndex);
-            String voiceId = preset.optString("voiceId");
-
-            int currentVolume = volumeSeekBar.getProgress(); // 0〜100
-            float volume = currentVolume / 100f; // 0.0〜1.0 に変換
-
-            Intent intent = new Intent(this, TimeSignalService.class);
-            intent.putExtra("selectedVoice", voiceId);
-            intent.putExtra("isPreview", true);
-            intent.putExtra("volume", volume);
-            startService(intent);
-        });
-
-        volumeBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {}
-
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {
-                if (selectedPresetIndex < 0) return;
-                JSONObject preset = presetArray.optJSONObject(selectedPresetIndex);
-                String voiceId = preset.optString("voiceId");
-
-                SharedPreferences prefs = getSharedPreferences("settings", MODE_PRIVATE);
-                prefs.edit().putInt("volume_" + voiceId, seekBar.getProgress()).apply();
-                Toast.makeText(getApplicationContext(), "音量を保存しました", Toast.LENGTH_SHORT).show();
-            }
-        });
+        return count;
     }
 
-    private void deleteRecursive(File fileOrDirectory) {
-        if (fileOrDirectory.isDirectory()) {
-            for (File child : fileOrDirectory.listFiles()) {
-                deleteRecursive(child);
+    private static String queryDisplayName(ContentResolver resolver, Uri uri) {
+        try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                return cursor.getString(0);
             }
-        }
-        fileOrDirectory.delete();
-    }
-
-    private void savePreset(String displayName, String voiceId, File presetFolder) {
-        try {
-            // JSONファイルの読み込み
-            File presetJson = new File(getExternalFilesDir(null), "voice_presets/presets.json");
-            JSONArray array = new JSONArray();
-
-            if (presetJson.exists()) {
-                BufferedReader reader = new BufferedReader(new FileReader(presetJson));
-                StringBuilder builder = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    builder.append(line);
-                }
-                reader.close();
-                array = new JSONArray(builder.toString());
-            }
-
-            // 既存の voiceId を探して上書き
-            int existingIndex = -1;
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject preset = array.getJSONObject(i);
-                if (preset.getString("voiceId").equals(voiceId)) {
-                    existingIndex = i;
-                    break;
-                }
-            }
-
-            JSONObject newPreset = new JSONObject();
-            newPreset.put("displayName", displayName);
-            newPreset.put("voiceId", voiceId);
-
-            if (existingIndex >= 0) {
-                array.put(existingIndex, newPreset); // 上書き
-            } else {
-                array.put(newPreset); // 新規追加
-            }
-
-            FileWriter writer = new FileWriter(presetJson);
-            writer.write(array.toString());
-            writer.close();
-            presetChanged = true;
-
-            Toast.makeText(this, "プリセットを保存しました", Toast.LENGTH_SHORT).show();
-            setupPresetDropdown();
         } catch (Exception e) {
-            e.printStackTrace();
-            Toast.makeText(this, "保存に失敗しました", Toast.LENGTH_SHORT).show();
+            Log.w(TAG, "ファイル名を取得できません: " + uri, e);
         }
+        return uri.getLastPathSegment();
     }
 }

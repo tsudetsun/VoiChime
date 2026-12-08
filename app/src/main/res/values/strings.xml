@@ -1,16 +1,84 @@
 <resources>
     <string name="app_name">VoiChime</string>
     <string name="current_time_label">現在の時刻</string>
-    <string-array name="voice_options">
-        <item>COEIROINK: つくよみちゃん</item>
-        <item>VOICEVOX: ずんだもん</item>
-        <item>VOICEVOX: 四国めたん</item>
-    </string-array>
     <string-array name="interval_options">
         <item>10分</item>
         <item>15分</item>
         <item>30分</item>
         <item>1時間</item>
     </string-array>
-</resources>
+    <integer-array name="interval_values">
+        <item>10</item>
+        <item>15</item>
+        <item>30</item>
+        <item>60</item>
+    </integer-array>
 
+    <!-- メイン画面 -->
+    <string name="signal_enabled">時報を有効にする</string>
+    <string name="settings">設定</string>
+    <string name="notification_permission_denied">通知が許可されていないため「時報作動中」通知は表示されません（時報は鳴ります）</string>
+
+    <!-- 通知 -->
+    <string name="notification_channel_name">時報通知</string>
+    <string name="notification_channel_description">時報が有効であることを表示します</string>
+    <string name="notification_text">時報作動中</string>
+    <string name="notification_stop">停止</string>
+
+    <!-- 設定画面 -->
+    <string name="beep_enabled">時報前のビープ音を鳴らす</string>
+    <string name="add_preset">プリセットを追加する</string>
+    <string name="preset_display_name">表示名: %1$s</string>
+    <string name="play_preview">音声を再生</string>
+    <string name="import_voice_files">音声ファイルを取り込む</string>
+    <string name="rename">名前変更</string>
+    <string name="delete">削除</string>
+    <string name="preset_location">プリセット保存場所: Android/data/com.tsudetsun.voichime/files/voice_presets</string>
+    <string name="preset_add_hint">プリセットの追加方法はここ</string>
+    <string name="preset_help_url">https://github.com/tsudetsun/VoiChime/blob/master/how_to_make_preset.md</string>
+    <string name="show_credits">クレジットを見る</string>
+    <string name="back">戻る</string>
+    <string name="cancel">キャンセル</string>
+
+    <string name="add_preset_title">新しいプリセットを追加</string>
+    <string name="add_preset_display_hint">表示名（例: わたしの声）</string>
+    <string name="add_preset_id_hint">識別子（半角英数のみ）</string>
+    <string name="add">追加</string>
+    <string name="error_fill_both">両方の項目を入力してください</string>
+    <string name="error_invalid_id">識別子は半角英数字と _ のみ使用できます</string>
+    <string name="error_display_name_taken">同じ表示名のプリセットがすでに存在します</string>
+    <string name="error_builtin_id">標準プリセットの識別子は使用できません</string>
+    <string name="overwrite_title">プリセットの上書き</string>
+    <string name="overwrite_message">同じ識別子のプリセットがすでに存在します。上書きしますか？</string>
+    <string name="overwrite">上書きする</string>
+    <string name="error_create_folder">フォルダ作成に失敗しました</string>
+    <string name="preset_saved">プリセットを保存しました</string>
+    <string name="error_save_failed">保存に失敗しました</string>
+
+    <string name="rename_title">表示名を変更</string>
+    <string name="change">変更</string>
+    <string name="delete_title">削除確認</string>
+    <string name="delete_message">プリセット「%1$s」を削除しますか？</string>
+    <string name="error_builtin_delete">標準プリセットは削除できません</string>
+    <string name="error_builtin_import">「ランダム」には音声ファイルを取り込めません</string>
+    <string name="volume_saved">音量を保存しました</string>
+    <string name="import_result">%1$d 件のファイルを取り込みました（命名規則に合わず無視: %2$d 件）</string>
+    <string name="import_failed">音声ファイルの取り込みに失敗しました</string>
+    <string name="import_missing">不足しているファイル: %1$d 件（このままでは時報が鳴らない時刻があります）</string>
+
+    <!-- クレジット -->
+    <string name="credits_html"><![CDATA[
+【使用音声】<br>
+・つくよみちゃん(COEIROINK) <a href="https://tyc.rei-yumesaki.net/">つくよみちゃん公式サイト</a><br>
+・ずんだもん(VOICEVOX) <a href="https://zunko.jp/">ずんずんPJ公式サイト</a><br>
+・四国めたん(VOICEVOX) <a href="https://zunko.jp/">ずんずんPJ公式サイト</a><br>
+・時報　ビープ01(OtoLogic) <a href="https://otologic.jp/">OtoLogic公式サイト</a><br><br>
+【使用ソフト】<br>
+・COEIROINK <a href="https://coeiroink.com/">COEIROINK公式サイト</a><br>
+・VOICEVOX <a href="https://voicevox.hiroshiba.jp/">VOICEVOX公式サイト</a><br><br>
+【使用ライブラリ】<br>
+・AndroidX AppCompat - Apache License 2.0<br>
+・AndroidX Core - Apache License 2.0<br>
+・Material Components - Apache License 2.0
+]]></string>
+</resources>

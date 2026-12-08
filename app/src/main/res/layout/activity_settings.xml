@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/settingsLayout"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="#FFFFFF">
+
+<LinearLayout
+    android:id="@+id/settingsLayout"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
     android:orientation="vertical"
     android:padding="24dp"
     android:background="#FFFFFF">
@@ -12,7 +17,7 @@
         android:id="@+id/settingsTitle"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="設定"
+        android:text="@string/settings"
         android:textSize="24sp"
         android:textStyle="bold"
         android:layout_marginBottom="16dp" />
@@ -24,13 +29,13 @@
         android:layout_height="wrap_content"
         android:layout_marginBottom="24dp"
         android:minHeight="48dp"
-        android:text="時報前のビープ音を鳴らす" />
+        android:text="@string/beep_enabled" />
 
     <Button
         android:id="@+id/btnAddPreset"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="プリセットを追加する"
+        android:text="@string/add_preset"
         android:layout_marginTop="16dp" />
 
     <Spinner
@@ -50,7 +55,7 @@
             android:id="@+id/textPresetName"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="表示名: "
+            android:text=""
             android:textSize="18sp"
             android:layout_marginBottom="8dp" />
 
@@ -65,20 +70,26 @@
             android:id="@+id/btnPlayPreview"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="音声を再生"
+            android:text="@string/play_preview"
             android:layout_marginTop="8dp" />
+
+        <Button
+            android:id="@+id/btnImportFiles"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/import_voice_files" />
 
         <Button
             android:id="@+id/btnRenamePreset"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="名前変更" />
+            android:text="@string/rename" />
 
         <Button
             android:id="@+id/btnDeletePreset"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="削除"
+            android:text="@string/delete"
             android:layout_marginTop="8dp" />
     </LinearLayout>
 
@@ -86,8 +97,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="プリセット保存場所: Android/data/com.tsudetsun.voichime/files/voice_presets"
-        android:autoLink="web"
+        android:text="@string/preset_location"
         android:textColor="@android:color/holo_blue_dark"
         android:textSize="16sp"
         android:padding="8dp" />
@@ -96,8 +106,7 @@
         android:id="@+id/preset_add_hint"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="プリセットの追加方法はここ"
-        android:autoLink="web"
+        android:text="@string/preset_add_hint"
         android:textColor="@android:color/holo_blue_dark"
         android:textSize="16sp"
         android:padding="8dp" />
@@ -107,7 +116,7 @@
         android:id="@+id/btnCredits"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="クレジットを見る"
+        android:text="@string/show_credits"
         android:layout_marginBottom="24dp" />
 
     <!-- 戻るボタン -->
@@ -116,5 +125,6 @@
         android:layout_gravity="center_horizontal"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="戻る" />
+        android:text="@string/back" />
 </LinearLayout>
+</ScrollView>

@@ -12,7 +12,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:padding="16dp"
-        android:text="現在の時刻"
+        android:text="@string/current_time_label"
         android:textSize="60sp" />
 
     <Spinner
@@ -30,22 +30,21 @@
         android:id="@+id/intervalSelector"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:entries="@array/interval_options"
         android:minHeight="48dp" />
 
-    <Switch
+    <androidx.appcompat.widget.SwitchCompat
         android:id="@+id/signalSwitch"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
         android:checked="true"
         android:minHeight="48dp"
-        android:text="時報を有効にする" />
+        android:text="@string/signal_enabled" />
 
     <Button
         android:id="@+id/btnSettings"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="設定"
+        android:text="@string/settings"
         android:layout_marginTop="16dp" />
 </LinearLayout>
